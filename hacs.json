@@ -1,5 +1,6 @@
 {
   "name": "Hoymiles Plant DTU-Pro",
+  "homeassistant": "2026.10.4",
   "persistent_directory": "keep",
   "zip_release": true,
   "filename": "hoymiles_dtu.zip"

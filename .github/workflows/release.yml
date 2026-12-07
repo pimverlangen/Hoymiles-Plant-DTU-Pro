@@ -1,0 +1,37 @@
+name: Release
+
+on:
+  release:
+    types:
+      - published
+
+permissions: {}
+
+jobs:
+  zip:
+    name: Release zip
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      TAG: ${{ github.event.release.tag_name }}
+    steps:
+      - name: Checkout the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set the manifest version from the tag
+        run: |
+          version="${TAG#v}"
+          jq --arg version "${version}" '.version = $version' custom_components/hoymiles_dtu/manifest.json > manifest.json.tmp
+          mv manifest.json.tmp custom_components/hoymiles_dtu/manifest.json
+
+      - name: Zip the integration
+        working-directory: custom_components/hoymiles_dtu
+        run: zip -r "${GITHUB_WORKSPACE}/hoymiles_dtu.zip" .
+
+      - name: Upload the zip to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "${TAG}" hoymiles_dtu.zip
