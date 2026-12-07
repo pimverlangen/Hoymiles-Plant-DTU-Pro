@@ -35,10 +35,10 @@ So you have to go to "Toolkit" in APP and then choose "Remote Control" from RS-4
 This is a fork of [ArekKubacki/Hoymiles-Plant-DTU-Pro](https://github.com/ArekKubacki/Hoymiles-Plant-DTU-Pro) with the same domain, YAML options, entity IDs and unique IDs. It differs from version 0.8.1 in these ways:
 
 * One `DataUpdateCoordinator` reads the DTU for all sensors, over one Modbus connection per poll, so a slow read no longer logs "Update of sensor... is taking over 10 seconds".
-* A Modbus request times out after 2 seconds instead of 5, and is retried twice instead of 5 times.
+* A Modbus request times out after 2 seconds instead of 5, and is retried 3 times instead of 5.
 * `today_production` does not go down within a day: every port keeps its highest value of the day, and ports the DTU reports as unlinked count too.
 * Sensors are unavailable while the DTU does not answer, and the failure is logged once.
-* A Home Assistant 2026.10.4 or later is required.
+* Home Assistant 2026.10.4 or later is required.
 
 ## Installation
 
