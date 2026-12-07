@@ -30,23 +30,33 @@ So you have to go to "Toolkit" in APP and then choose "Remote Control" from RS-4
 
 ![example](https://github.com/ArekKubacki/Hoymiles-Plant-DTU-Pro/blob/main/images/pv.png)
 
+## This fork
+
+This is a fork of [ArekKubacki/Hoymiles-Plant-DTU-Pro](https://github.com/ArekKubacki/Hoymiles-Plant-DTU-Pro) with the same domain, YAML options, entity IDs and unique IDs. It differs from version 0.8.1 in these ways:
+
+* One `DataUpdateCoordinator` reads the DTU for all sensors, over one Modbus connection per poll, so a slow read no longer logs "Update of sensor... is taking over 10 seconds".
+* A Modbus request times out after 2 seconds instead of 5, and is retried twice instead of 5 times.
+* `today_production` does not go down within a day: every port keeps its highest value of the day, and ports the DTU reports as unlinked count too.
+* Sensors are unavailable while the DTU does not answer, and the failure is logged once.
+* A Home Assistant 2026.10.4 or later is required.
+
 ## Installation
 
 ### Using [HACS](https://hacs.xyz/) (recommended)
 
 This integration can be added to HACS as a [custom repository](https://hacs.xyz/docs/faq/custom_repositories):
-* URL: `https://github.com/ArekKubacki/Hoymiles-Plant-DTU-Pro`
+* URL: `https://github.com/pimverlangen/Hoymiles-Plant-DTU-Pro`
 * Category: `Integration`
 
 After adding a custom repository you can use HACS to install this integration using user interface.
 
 ### Manual
 
-To install this integration manually you have to download [*hoymiles_dtu.zip*](https://github.com/ArekKubacki/Hoymiles-Plant-DTU-Pro/releases/latest/download/hoymiles_dtu.zip) and extract its contents to `config/custom_components/hoymiles_dtu` directory:
+To install this integration manually you have to download [*hoymiles_dtu.zip*](https://github.com/pimverlangen/Hoymiles-Plant-DTU-Pro/releases/latest/download/hoymiles_dtu.zip) and extract its contents to `config/custom_components/hoymiles_dtu` directory:
 ```bash
 mkdir -p custom_components/hoymiles_dtu
 cd custom_components/hoymiles_dtu
-wget https://github.com/ArekKubacki/Hoymiles-Plant-DTU-Pro/releases/latest/download/hoymiles_dtu.zip
+wget https://github.com/pimverlangen/Hoymiles-Plant-DTU-Pro/releases/latest/download/hoymiles_dtu.zip
 unzip hoymiles_dtu.zip
 rm hoymiles_dtu.zip
 ```
