@@ -1,10 +1,10 @@
 {
   "domain": "hoymiles_dtu",
   "name": "Hoymiles Plant DTU-Pro",
-  "documentation": "https://github.com/ArekKubacki/Hoymiles-Plant-DTU-Pro",
-  "requirements": ["plum-py>=0.8.6"],
-  "dependencies": [],
   "codeowners": [],
-  "version": "0.8.1",
-  "iot_class": "local_polling"
+  "dependencies": [],
+  "documentation": "https://github.com/pimverlangen/Hoymiles-Plant-DTU-Pro",
+  "iot_class": "local_polling",
+  "requirements": ["plum-py>=0.8.6", "pymodbus>=3.10.0"],
+  "version": "0.9.0"
 }

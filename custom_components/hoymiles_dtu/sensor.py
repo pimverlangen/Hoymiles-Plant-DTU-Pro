@@ -1,226 +1,312 @@
-from datetime import timedelta, datetime
-import logging
+"""Sensors for the plant and each port of a Hoymiles DTU."""
 
-import voluptuous as vol
+from __future__ import annotations
 
-from homeassistant.util import Throttle
-from homeassistant.components.sensor import PLATFORM_SCHEMA, SensorEntity, SensorDeviceClass, SensorStateClass
-from homeassistant.const import UnitOfElectricCurrent, UnitOfEnergy, UnitOfPower, UnitOfElectricPotential, UnitOfTemperature, UnitOfFrequency
-from homeassistant.const import (CONF_HOST, CONF_NAME, CONF_MONITORED_CONDITIONS, CONF_SCAN_INTERVAL)
+from dataclasses import dataclass
+from datetime import timedelta
+from typing import TYPE_CHECKING
+
 import homeassistant.helpers.config_validation as cv
-from homeassistant.helpers.entity import Entity
+import voluptuous as vol
+from homeassistant.components.sensor import (
+    PLATFORM_SCHEMA as SENSOR_PLATFORM_SCHEMA,
+)
+from homeassistant.components.sensor import (
+    SensorDeviceClass,
+    SensorEntity,
+    SensorStateClass,
+)
+from homeassistant.const import (
+    CONF_HOST,
+    CONF_MONITORED_CONDITIONS,
+    CONF_NAME,
+    CONF_SCAN_INTERVAL,
+    UnitOfElectricCurrent,
+    UnitOfElectricPotential,
+    UnitOfEnergy,
+    UnitOfFrequency,
+    UnitOfPower,
+    UnitOfTemperature,
+)
+from homeassistant.core import callback
+from homeassistant.exceptions import PlatformNotReady
+from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
-from .hoymiles.client import HoymilesModbusTCP
-#from .hoymiles.datatypes import MicroinverterType
+from .coordinator import HoymilesDTUCoordinator, HoymilesDTUData
+
+if TYPE_CHECKING:
+    from decimal import Decimal
+
+    from homeassistant.core import HomeAssistant
+    from homeassistant.helpers.entity_platform import AddEntitiesCallback
+    from homeassistant.helpers.typing import ConfigType, DiscoveryInfoType
 
 CONF_MONITORED_CONDITIONS_PV = "monitored_conditions_pv"
-CONF_MICROINVERTERS = "microinverters"
 CONF_PANELS = "panels"
 CONF_DTU_TYPE = "dtu_type"
 
-_LOGGER = logging.getLogger(__name__)
-DEFAULT_NAME = 'Hoymiles DTU'
+DEFAULT_NAME = "Hoymiles DTU"
 DEFAULT_SCAN_INTERVAL = timedelta(minutes=2)
 
-# opis, jednostka, urzadzenie, klasa, reset, mnoznik, utrzymanie wartosci (0-brak, 1-tak, 2-do polnocy)
+TOTAL_PRODUCTION_MAX_STEP_PER_PANEL_KWH = 0.5
+
+
+@dataclass(frozen=True, kw_only=True)
+class HoymilesSensorType:
+    """How a DTU value is shown as a sensor."""
+
+    unit: str
+    device_class: str | None
+    state_class: SensorStateClass | None
+    divisor: int
+
+
 SENSOR_TYPES = {
-    'pv_power': ['Aktualna moc', UnitOfPower.KILO_WATT, SensorDeviceClass.POWER, None, False, 1000, 0],
-    'today_production': ['Energia dzisiaj', UnitOfEnergy.KILO_WATT_HOUR, SensorDeviceClass.ENERGY, SensorStateClass.TOTAL_INCREASING, False, 1000, 2],
-    'total_production': ['Energia od początku', UnitOfEnergy.KILO_WATT_HOUR, SensorDeviceClass.ENERGY, SensorStateClass.TOTAL, False, 1000, 1],
-    'alarm_flag': ['Flaga alarmu', ' ', 'alarm_flag', None, False, 1, 0]
+    "pv_power": HoymilesSensorType(
+        unit=UnitOfPower.KILO_WATT,
+        device_class=SensorDeviceClass.POWER,
+        state_class=None,
+        divisor=1000,
+    ),
+    "today_production": HoymilesSensorType(
+        unit=UnitOfEnergy.KILO_WATT_HOUR,
+        device_class=SensorDeviceClass.ENERGY,
+        state_class=SensorStateClass.TOTAL_INCREASING,
+        divisor=1000,
+    ),
+    "total_production": HoymilesSensorType(
+        unit=UnitOfEnergy.KILO_WATT_HOUR,
+        device_class=SensorDeviceClass.ENERGY,
+        state_class=SensorStateClass.TOTAL,
+        divisor=1000,
+    ),
+    "alarm_flag": HoymilesSensorType(
+        unit=" ", device_class="alarm_flag", state_class=None, divisor=1
+    ),
 }
 
 PV_TYPES = {
-    'pv_voltage': [3, 'Napięcie', UnitOfElectricPotential.VOLT, SensorDeviceClass.VOLTAGE, None, False, 1, 0],
-    'pv_current': [4, 'Prąd', UnitOfElectricCurrent.AMPERE, SensorDeviceClass.CURRENT, None, False, 1, 0],
-    'grid_voltage': [5, 'Napięcie sieci', UnitOfElectricPotential.VOLT, SensorDeviceClass.VOLTAGE, None, False, 1, 0],
-    'grid_frequency': [6, 'Częstotliwość sieci', UnitOfFrequency.HERTZ, None, None, False, 1, 0],
-    'pv_power': [7, 'Aktualna moc', UnitOfPower.WATT, SensorDeviceClass.POWER, None, False, 1, 0],
-    'today_production': [8, 'Energia dzisiaj', UnitOfEnergy.KILO_WATT_HOUR, SensorDeviceClass.ENERGY, SensorStateClass.TOTAL_INCREASING, False, 1000, 2],
-    'total_production': [9, 'Energia od początku', UnitOfEnergy.KILO_WATT_HOUR, SensorDeviceClass.ENERGY, SensorStateClass.TOTAL, False, 1000, 1],
-    'temperature': [10, 'Temperatura', UnitOfTemperature.CELSIUS, SensorDeviceClass.TEMPERATURE, None, False, 1, 0],
-    'operating_status': [11, 'Status', ' ', 'operating_status', None, False, 1, 0],
-    'alarm_code': [12, 'Kod alarmu', ' ', 'alarm_code', None, False, 1, 0],
-    'alarm_count': [13, 'Wystąpienia alarmu', ' ', 'alarm_count', None, False, 1, 0],
-    'link_status': [14, 'Status połączenia', ' ', 'link_status', None, False, 1, 0]
+    "pv_voltage": HoymilesSensorType(
+        unit=UnitOfElectricPotential.VOLT,
+        device_class=SensorDeviceClass.VOLTAGE,
+        state_class=None,
+        divisor=1,
+    ),
+    "pv_current": HoymilesSensorType(
+        unit=UnitOfElectricCurrent.AMPERE,
+        device_class=SensorDeviceClass.CURRENT,
+        state_class=None,
+        divisor=1,
+    ),
+    "grid_voltage": HoymilesSensorType(
+        unit=UnitOfElectricPotential.VOLT,
+        device_class=SensorDeviceClass.VOLTAGE,
+        state_class=None,
+        divisor=1,
+    ),
+    "grid_frequency": HoymilesSensorType(
+        unit=UnitOfFrequency.HERTZ, device_class=None, state_class=None, divisor=1
+    ),
+    "pv_power": HoymilesSensorType(
+        unit=UnitOfPower.WATT,
+        device_class=SensorDeviceClass.POWER,
+        state_class=None,
+        divisor=1,
+    ),
+    "today_production": HoymilesSensorType(
+        unit=UnitOfEnergy.KILO_WATT_HOUR,
+        device_class=SensorDeviceClass.ENERGY,
+        state_class=SensorStateClass.TOTAL_INCREASING,
+        divisor=1000,
+    ),
+    "total_production": HoymilesSensorType(
+        unit=UnitOfEnergy.KILO_WATT_HOUR,
+        device_class=SensorDeviceClass.ENERGY,
+        state_class=SensorStateClass.TOTAL,
+        divisor=1000,
+    ),
+    "temperature": HoymilesSensorType(
+        unit=UnitOfTemperature.CELSIUS,
+        device_class=SensorDeviceClass.TEMPERATURE,
+        state_class=None,
+        divisor=1,
+    ),
+    "operating_status": HoymilesSensorType(
+        unit=" ", device_class="operating_status", state_class=None, divisor=1
+    ),
+    "alarm_code": HoymilesSensorType(
+        unit=" ", device_class="alarm_code", state_class=None, divisor=1
+    ),
+    "alarm_count": HoymilesSensorType(
+        unit=" ", device_class="alarm_count", state_class=None, divisor=1
+    ),
+    "link_status": HoymilesSensorType(
+        unit=" ", device_class="link_status", state_class=None, divisor=1
+    ),
 }
 
-PLATFORM_SCHEMA = PLATFORM_SCHEMA.extend({
-    vol.Required(CONF_HOST): cv.string,
-    vol.Optional(CONF_MONITORED_CONDITIONS, default=[]):
-        vol.All(cv.ensure_list, [vol.In(SENSOR_TYPES)]),
-    vol.Optional(CONF_MONITORED_CONDITIONS_PV, default=[]):
-        vol.All(cv.ensure_list, [vol.In(PV_TYPES)]),
-    vol.Optional(CONF_PANELS, default=0): cv.byte,
-    vol.Optional(CONF_DTU_TYPE, default=0): cv.byte,    
-    vol.Optional(CONF_NAME, default=DEFAULT_NAME): cv.string,
-    vol.Optional(CONF_SCAN_INTERVAL, default=DEFAULT_SCAN_INTERVAL): cv.time_period
-})
+PLATFORM_SCHEMA = SENSOR_PLATFORM_SCHEMA.extend(
+    {
+        vol.Required(CONF_HOST): cv.string,
+        vol.Optional(CONF_MONITORED_CONDITIONS, default=[]): vol.All(
+            cv.ensure_list, [vol.In(SENSOR_TYPES)]
+        ),
+        vol.Optional(CONF_MONITORED_CONDITIONS_PV, default=[]): vol.All(
+            cv.ensure_list, [vol.In(PV_TYPES)]
+        ),
+        vol.Optional(CONF_PANELS, default=0): cv.byte,
+        vol.Optional(CONF_DTU_TYPE, default=0): cv.byte,
+        vol.Optional(CONF_NAME, default=DEFAULT_NAME): cv.string,
+        vol.Optional(CONF_SCAN_INTERVAL, default=DEFAULT_SCAN_INTERVAL): cv.time_period,
+    }
+)
 
-def setup_platform(hass, config, add_entities, discovery_info=None):
-    name = config.get(CONF_NAME)
-    host = config.get(CONF_HOST)
-    panels = config.get(CONF_PANELS)
-    dtu_type = config.get(CONF_DTU_TYPE)
-    scan_interval = config.get(CONF_SCAN_INTERVAL)
-    updater = HoymilesDTUUpdater(host, scan_interval, dtu_type)
-    updater.update()
-    if updater.data is None:
-        raise Exception('Invalid configuration for Hoymiles DTU platform')
-    dev = []
-    for variable in config[CONF_MONITORED_CONDITIONS]:
-        dev.append(HoymilesDTUSensor(hass, name, variable, panels, updater))
-    for variable in config[CONF_MONITORED_CONDITIONS_PV]:
-        i = 1
-        while i<=panels:
-          dev.append(HoymilesPVSensor(name, updater.data.inverters[i-1].serial_number, i, updater.data.inverters[i-1].port_number, variable, updater))
-          i+=1
-    add_entities(dev, True)
+type SensorValue = Decimal | float | int | None
 
-class HoymilesDTUSensor(SensorEntity):
-    def __init__(self, hass, name, sensor_type, panels, updater):
-        self._hass = hass
-        self._client_name = name
-        self._type = sensor_type
-        self._updater = updater
-        self._name = SENSOR_TYPES[sensor_type][0]
-        self._state = None
-        self._unit_of_measurement = SENSOR_TYPES[sensor_type][1]
-        self._state_old = 0
+
+async def async_setup_platform(
+    hass: HomeAssistant,
+    config: ConfigType,
+    async_add_entities: AddEntitiesCallback,
+    discovery_info: DiscoveryInfoType | None = None,
+) -> None:
+    """Set up the sensors from the YAML platform configuration."""
+    name = config[CONF_NAME]
+    panels = config[CONF_PANELS]
+    coordinator = HoymilesDTUCoordinator(
+        hass,
+        name=name,
+        host=config[CONF_HOST],
+        dtu_type=config[CONF_DTU_TYPE],
+        panels=panels,
+        update_interval=config[CONF_SCAN_INTERVAL],
+    )
+    await coordinator.async_refresh()
+    if not coordinator.last_update_success:
+        raise PlatformNotReady(str(coordinator.last_exception)) from (
+            coordinator.last_exception
+        )
+
+    entities: list[HoymilesSensor] = [
+        HoymilesDTUSensor(
+            coordinator, name=name, sensor_type=sensor_type, panels=panels
+        )
+        for sensor_type in config[CONF_MONITORED_CONDITIONS]
+    ]
+    entities.extend(
+        HoymilesPVSensor(
+            coordinator, name=name, sensor_type=sensor_type, port_index=port_index
+        )
+        for sensor_type in config[CONF_MONITORED_CONDITIONS_PV]
+        for port_index in range(panels)
+    )
+    async_add_entities(entities)
+
+
+class HoymilesSensor(CoordinatorEntity[HoymilesDTUCoordinator], SensorEntity):
+    """A sensor whose value comes from the latest DTU reading."""
+
+    def __init__(
+        self,
+        coordinator: HoymilesDTUCoordinator,
+        *,
+        sensor_type: str,
+        sensor: HoymilesSensorType,
+    ) -> None:
+        """Describe the sensor."""
+        super().__init__(coordinator)
+        self._sensor_type = sensor_type
+        self._divisor = sensor.divisor
+        self._attr_native_unit_of_measurement = sensor.unit
+        self._attr_device_class = sensor.device_class
+        self._attr_state_class = sensor.state_class
+        self._attr_native_value = None
+
+    @callback
+    def _handle_coordinator_update(self) -> None:
+        """Take the value from the new DTU reading."""
+        self._attr_native_value = self._read_value(self.coordinator.data)
+        super()._handle_coordinator_update()
+
+    def _read_value(self, data: HoymilesDTUData) -> SensorValue:
+        raise NotImplementedError
+
+
+class HoymilesDTUSensor(HoymilesSensor):
+    """A value for the whole plant."""
+
+    def __init__(
+        self,
+        coordinator: HoymilesDTUCoordinator,
+        *,
+        name: str,
+        sensor_type: str,
+        panels: int,
+    ) -> None:
+        """Set up a plant sensor."""
+        super().__init__(
+            coordinator, sensor_type=sensor_type, sensor=SENSOR_TYPES[sensor_type]
+        )
         self._panels = panels
-        
-    @property
-    def name(self):
-        return '{} {}'.format(self._client_name, self._type)
+        self._attr_name = f"{name} {sensor_type}"
+        self._attr_unique_id = f"dtu-{name.lower()}-{sensor_type.lower()}"
+        self._attr_native_value = self._read_value(coordinator.data)
 
-    @property
-    def state(self):
-        if self._updater.data is not None and self._updater.data.total_production>0:
-            temp = vars(self._updater.data)
-            self._state = temp[self._type]/SENSOR_TYPES[self._type][5]
-        elif self._updater.data is not None and self._updater.data.total_production==0:
-            if SENSOR_TYPES[self._type][6]==0:
-                self._state = 0
-            elif SENSOR_TYPES[self._type][6]==2 and datetime.now().hour==0:
-                self._state = 0
-            if self._updater.data is not None and self._type=='total_production':
-                i = 1
-                licz_total = 0
-                while i<=self._panels:
-                    temp2 = self._updater.data.inverters[i-1]
-                    licz_total = licz_total + temp2[PV_TYPES[self._type][0]]/PV_TYPES[self._type][6]
-                    i+=1
-                if licz_total>0:
-                    self._state = licz_total
-            if self._updater.data is not None and self._type=='today_production':
-                i = 1
-                licz_total = 0
-                while i<=self._panels:
-                    temp2 = self._updater.data.inverters[i-1]
-                    licz_total = licz_total + temp2[PV_TYPES[self._type][0]]/PV_TYPES[self._type][6]
-                    i+=1
-                if licz_total>0:
-                    self._state = licz_total
-        if self._state is not None and self._state < self._state_old and self._type=='total_production':
-            self._state = self._state_old
-        elif self._state is not None and self._state > self._state_old and self._type=='total_production':
-            if self._state > self._state_old + self._panels*0.5 and self._state_old > 0:
-                self._state = self._state_old
-            else:
-                self._state_old = self._state
+    def _read_value(self, data: HoymilesDTUData) -> SensorValue:
+        if self._sensor_type == "today_production":
+            return data.today_production / self._divisor
+        if self._sensor_type == "total_production":
+            return self._guard_total_production(data.total_production / self._divisor)
+        if not data.any_port_linked:
+            return 0
+        return getattr(data, self._sensor_type) / self._divisor
 
-        return self._state
-
-    @property
-    def unique_id(self):
-        """Return a unique ID."""
-        return f"dtu-{self._client_name.lower()}-{self._type.lower()}"  
-
-    @property
-    def device_class(self):
-        return SENSOR_TYPES[self._type][2]
-
-    @property
-    def state_class(self):
-        return SENSOR_TYPES[self._type][3]
-
-    @property
-    def last_reset(self):
-        if SENSOR_TYPES[self._type][4]:
-            return datetime.now().replace(hour=0, minute=0, second=0, microsecond=0)
-			
-    @property
-    def unit_of_measurement(self):
-        return self._unit_of_measurement
-
-    def update(self):
-        self._updater.update()
-
-class HoymilesPVSensor(SensorEntity):
-    def __init__(self, name, serial_number, panel_number, panel, sensor_type, updater):
-        self._client_name = name +' '+ serial_number +' PV '+str(panel)
-        self._serial_number = serial_number
-        self._panel_number = panel_number
-        self._panel = panel
-        self._type = sensor_type
-        self._updater = updater
-        self._name = PV_TYPES[sensor_type][1]
-        self._state = None
-        self._unit_of_measurement = PV_TYPES[sensor_type][2]
-        self._unique_id_name = name
+    def _guard_total_production(self, total_production: float) -> SensorValue:
+        previous = self._attr_native_value
+        if total_production <= 0:
+            return previous
+        if previous is None:
+            return total_production
+        if total_production < previous:
+            return previous
+        largest_step = self._panels * TOTAL_PRODUCTION_MAX_STEP_PER_PANEL_KWH
+        if total_production > previous + largest_step:
+            return previous
+        return total_production
 
 
+class HoymilesPVSensor(HoymilesSensor):
+    """A value for one port, which is one PV panel."""
 
-    @property
-    def name(self):
-        return '{} {}'.format(self._client_name, self._type)
+    def __init__(
+        self,
+        coordinator: HoymilesDTUCoordinator,
+        *,
+        name: str,
+        sensor_type: str,
+        port_index: int,
+    ) -> None:
+        """Set up a port sensor for the port at `port_index` in DTU order."""
+        super().__init__(
+            coordinator, sensor_type=sensor_type, sensor=PV_TYPES[sensor_type]
+        )
+        port = coordinator.data.ports[port_index]
+        self._port_index = port_index
+        self._attr_name = (
+            f"{name} {port.serial_number} PV {port.port_number} {sensor_type}"
+        )
+        self._attr_unique_id = (
+            f"dtu-pv-{name}-{port.serial_number}-{port.port_number}"
+            f"-{sensor_type.lower()}"
+        )
+        self._attr_native_value = self._read_value(coordinator.data)
 
-    @property
-    def state(self):
-        if self._updater.data is not None and self._updater.data.total_production>0:
-            temp = self._updater.data.inverters[self._panel_number-1]
-            self._state = temp[PV_TYPES[self._type][0]]/PV_TYPES[self._type][6]
-        elif self._updater.data is not None and self._updater.data.total_production==0:
-            if PV_TYPES[self._type][7]==0:
-                self._state = 0
-            elif PV_TYPES[self._type][7]==2 and datetime.now().hour==0:
-                self._state = 0
-        return self._state
-
-    @property
-    def unique_id(self):
-        """Return a unique ID."""
-        return f"dtu-pv-{self._unique_id_name}-{self._serial_number}-{str(self._panel)}-{self._type.lower()}"  
-        
-    @property
-    def device_class(self):
-        return PV_TYPES[self._type][3]
-
-    @property
-    def state_class(self):
-        return PV_TYPES[self._type][4]
-
-    @property
-    def last_reset(self):
-        if PV_TYPES[self._type][5]:
-            return datetime.now().replace(hour=0, minute=0, second=0, microsecond=0)
-
-    @property
-    def unit_of_measurement(self):
-        return self._unit_of_measurement
-
-    def update(self):
-        self._updater.update()
-
-class HoymilesDTUUpdater:
-    def __init__(self, host, scan_interval, dtu_type):
-        self.host = host
-        self.update = Throttle(scan_interval)(self._update)
-        self.data = None
-        self.dtu_type = dtu_type
-    def _update(self):
-        try:
-          plant_data = HoymilesModbusTCP(self.host, dtu_type=self.dtu_type).plant_data
-          self.data = plant_data
-        except:
-          self.data = None
+    def _read_value(self, data: HoymilesDTUData) -> SensorValue:
+        if self._sensor_type == "today_production":
+            return data.port_today_production[self._port_index] / self._divisor
+        if not data.any_port_linked:
+            if self._sensor_type == "total_production":
+                return self._attr_native_value
+            return 0
+        port = data.ports[self._port_index]
+        return getattr(port, self._sensor_type) / self._divisor

@@ -3,7 +3,7 @@
 from typing import TYPE_CHECKING
 
 from ._modbus_tcp_client import create_modbus_tcp_client
-from .datatypes import CommunicationParams, InverterData, PlantData, _serial_number_t
+from .datatypes import CommunicationParams, InverterData, PlantData, _serial_number_t, _serial_number_t2
 
 if TYPE_CHECKING:  # pragma: no cover
     from pymodbus.client import ModbusTcpClient
@@ -46,10 +46,39 @@ class HoymilesModbusTCP:
 
     @staticmethod
     def _read_registers(client: 'ModbusTcpClient', start_address: int, count: int, unit_id: int):
-        result = client.read_holding_registers(start_address, count, slave=unit_id)
+        result = client.read_holding_registers(start_address, count=count, device_id=unit_id)
         if result.isError():
             raise RuntimeError(f'Received error response {result}')
         return result
+
+    def _read_inverters(self, client: 'ModbusTcpClient') -> list[InverterData]:
+        data: list[InverterData] = []
+        for i in range(self._MAX_INVERTER_COUNT):
+            if self._dtu_type == 1:
+                start_address = i * 20 + 0x1000
+                result = self._read_registers(client, start_address, 20, self._unit_id)
+                data_to_unpack = result.encode()[1:41]
+            elif self._dtu_type == 2:
+                start_address = i * 40 + 0x1000
+                result = self._read_registers(client, start_address, 40, self._unit_id)
+                data_to_unpack = result.encode()[1:81]
+            else:
+                start_address = i * 40 + 0x1000
+                result = self._read_registers(client, start_address, 20, self._unit_id)
+                data_to_unpack = result.encode()[1:41]
+            if i < 1 and len(data_to_unpack) < 1:
+                raise RuntimeError("Inverters not mapped yet.")
+            inverter_data = InverterData.unpack(data_to_unpack)
+            if inverter_data.serial_number == self._NULL_INVERTER:
+                break
+            data.append(inverter_data)
+        return data
+
+    def _read_dtu_serial_number(self, client: 'ModbusTcpClient') -> str:
+        result = self._read_registers(client, 0x2000, 3, self._unit_id)
+        if self._dtu_type == 2:
+            return _serial_number_t2.unpack(result.encode()[1::])
+        return _serial_number_t.unpack(result.encode()[1::])
 
     @property
     def inverters(self) -> list[InverterData]:
@@ -58,51 +87,30 @@ class HoymilesModbusTCP:
         Each `get` is a new request and data from the installation.
 
         """
-        data: list[InverterData] = []
         with self._get_client() as client:
-            for i in range(self._MAX_INVERTER_COUNT):
-                if self._dtu_type == 1:
-                    start_address = i * 20 + 0x1000
-                    result = self._read_registers(client, start_address, 20, self._unit_id)
-                    data_to_unpack = result.encode()[1:41]
-                elif self._dtu_type == 2:
-                    start_address = i * 40 + 0x1000
-                    result = self._read_registers(client, start_address, 40, self._unit_id)
-                    data_to_unpack = result.encode()[1:81]
-                else:
-                    start_address = i * 40 + 0x1000
-                    result = self._read_registers(client, start_address, 20, self._unit_id)
-                    data_to_unpack = result.encode()[1:41]
-                if i < 1 and len(data_to_unpack) < 1:
-                    raise RuntimeError("Inverters not mapped yet.")
-                inverter_data = InverterData.unpack(data_to_unpack)
-                if inverter_data.serial_number == self._NULL_INVERTER:
-                    break
-                data.append(inverter_data)
-        return data
+            return self._read_inverters(client)
 
     @property
     def dtu(self) -> str:
         """DTU serial number."""
         if not self._dtu_serial_number:
             with self._get_client() as client:
-                if self._dtu_type == 2:
-                    result = self._read_registers(client, 0x2000, 3, self._unit_id)
-                    self._dtu_serial_number = _serial_number_t2.unpack(result.encode()[1::])
-                else:
-                    result = self._read_registers(client, 0x2000, 3, self._unit_id)
-                    self._dtu_serial_number = _serial_number_t.unpack(result.encode()[1::])         
+                self._dtu_serial_number = self._read_dtu_serial_number(client)
         return self._dtu_serial_number
 
     @property
     def plant_data(self) -> PlantData:
         """Plant status data.
 
-        Each `get` is a new request and data from the installation.
+        Each `get` is a new request and data from the installation, over one connection.
+        The DTU serial number is read on the first `get` only.
 
         """
-        inverters = self.inverters
-        data = PlantData(self.dtu, inverters=inverters)
+        with self._get_client() as client:
+            if not self._dtu_serial_number:
+                self._dtu_serial_number = self._read_dtu_serial_number(client)
+            inverters = self._read_inverters(client)
+        data = PlantData(self._dtu_serial_number, inverters=inverters)
         for inverter in inverters:
             # calculate plant data from inverters
             # only active inverters are included

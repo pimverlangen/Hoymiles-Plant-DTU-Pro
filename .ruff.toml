@@ -1,0 +1,35 @@
+target-version = "py314"
+
+# The Modbus client is vendored from hoymiles-modbus and keeps its own style
+extend-exclude = ["custom_components/hoymiles_dtu/hoymiles"]
+
+[lint]
+select = [
+    "ALL",
+]
+
+ignore = [
+    "ANN401",
+    "D203", # no-blank-line-before-class (incompatible with formatter)
+    "D212",
+    "COM812",
+    "ISC001",
+    "CPY001", # Home Assistant code carries no copyright header
+    "ARG001", # Home Assistant calls setup functions by a fixed signature
+    "ARG002", # Home Assistant calls flow steps by a fixed signature
+]
+
+[lint.per-file-ignores]
+"tests/**" = [
+    "S101",
+    "PLR2004",
+]
+
+[lint.flake8-pytest-style]
+fixture-parentheses = false
+
+[lint.pyupgrade]
+keep-runtime-typing = true
+
+[lint.mccabe]
+max-complexity = 25
