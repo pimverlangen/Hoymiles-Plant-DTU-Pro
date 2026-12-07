@@ -183,9 +183,9 @@ class PlantData:
 class CommunicationParams:
     """Low level pymodbus communication parameters."""
 
-    timeout: float = 5
+    timeout: float = 2
     """Timeout for a connection request, in seconds."""
-    retries: int = 5
+    retries: int = 3
     """Max number of retries per request."""
     reconnect_delay: float = 0
     """Minimum delay in seconds.milliseconds before reconnecting.
